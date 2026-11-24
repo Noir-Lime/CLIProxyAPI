@@ -613,6 +613,11 @@ upstream:
     # When true, return original model IDs in Anthropic model list responses instead of cloaked IDs.
     disable-cloaking-model-list: false
 
+    # When true, disable opaque mcp__<server>__<tool> aliasing for custom tools on cloaked Claude OAuth
+    # and claude-code-cli fingerprint requests, sending caller tool names through unchanged while keeping
+    # the rest of Claude Code CLI cloaking active. Default false preserves MCP tool aliasing.
+    disable-mcp-tool-alias: false
+
     # Anthropic-Beta is assembled per request rather than sent as a fixed list, matching
     # Claude Code: context-1m sits right after claude-code, mid-conversation-system
     # is added only for models that accept a role=system turn, advanced-tool-use only when
@@ -947,7 +952,7 @@ upstream:
 #             system-prompt-prefix: ""     # optional: extra top-level system text (or JSON array of text blocks) inserted after billing & identity
 #             system-prompt-prefix-file: "" # optional: file path loaded when system-prompt-prefix is empty
 #             cache-ttl: ""                # optional: default prompt cache TTL for cloaked requests ("5m" or "1h"; empty keeps default)
-#             # Every custom tool on a cloaked OAuth request automatically uses a caller-stable opaque mcp__<server>__<tool> alias.
+#             # Every custom tool on a cloaked OAuth request uses a caller-stable opaque mcp__<server>__<tool> alias unless upstream.claude.disable-mcp-tool-alias is true.
 #
 #           # fingerprint-profile (optional, top-level on this api-keys.claude key entry; not a cloak sub-field):
 #           # OAuth and API-key fingerprints are different contracts.
