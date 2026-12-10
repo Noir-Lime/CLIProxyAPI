@@ -18,41 +18,34 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-func TestAuthenticateManagementKey_LocalhostIPBan_BlocksCorrectKeyDuringBan(t *testing.T) {
+// TestAuthenticateManagementKey_NeverBansAfterWrongKeys keeps the incident that
+// removed the lockout: five wrong keys from one client IP used to ban that IP for
+// 30 minutes, so even the correct key was refused with 403 until the ban expired.
+// With the lockout gone every request is judged on its own key alone.
+func TestAuthenticateManagementKey_NeverBansAfterWrongKeys(t *testing.T) {
 	h := &Handler{
-		cfg:            &config.Config{},
-		failedAttempts: make(map[string]*attemptInfo),
-		envSecret:      "test-secret",
+		cfg:       &config.Config{},
+		envSecret: "test-secret",
 	}
 
-	for i := 0; i < 5; i++ {
+	for i := 0; i < 8; i++ {
 		allowed, statusCode, errMsg := h.AuthenticateManagementKey("127.0.0.1", true, "wrong-secret")
-		if allowed {
-			t.Fatalf("expected auth to be denied at attempt %d", i+1)
-		}
-		if statusCode != http.StatusUnauthorized || errMsg != "invalid management key" {
-			t.Fatalf("unexpected auth failure at attempt %d: status=%d msg=%q", i+1, statusCode, errMsg)
+		if allowed || statusCode != http.StatusUnauthorized || errMsg != "invalid management key" {
+			t.Fatalf("wrong attempt %d = (%v, %d, %q), want (false, 401, invalid management key)", i+1, allowed, statusCode, errMsg)
 		}
 	}
 
 	allowed, statusCode, errMsg := h.AuthenticateManagementKey("127.0.0.1", true, "test-secret")
-	if allowed {
-		t.Fatalf("expected correct key to be denied while banned")
-	}
-	if statusCode != http.StatusForbidden {
-		t.Fatalf("expected forbidden status while banned, got %d", statusCode)
-	}
-	if !strings.HasPrefix(errMsg, "IP banned due to too many failed attempts. Try again in") {
-		t.Fatalf("unexpected banned message: %q", errMsg)
+	if !allowed || statusCode != 0 || errMsg != "" {
+		t.Fatalf("correct key after wrong keys = (%v, %d, %q), want (true, 0, \"\")", allowed, statusCode, errMsg)
 	}
 }
 
 func TestMiddlewareSetsSupportPluginHeader(t *testing.T) {
 
 	h := &Handler{
-		cfg:            &config.Config{},
-		failedAttempts: make(map[string]*attemptInfo),
-		envSecret:      "test-secret",
+		cfg:       &config.Config{},
+		envSecret: "test-secret",
 	}
 	middleware := h.Middleware()
 
@@ -108,7 +101,6 @@ func TestAuthenticateManagementKey_ReusesVerifiedSecretWithinOneHourTTL(t *testi
 				SecretKey: string(hash),
 			},
 		},
-		failedAttempts: make(map[string]*attemptInfo),
 		authCache: managementAuthCache{
 			nowFunc: func() time.Time {
 				nowMu.Lock()
@@ -166,7 +158,7 @@ func TestAuthenticateManagementKey_ReusesVerifiedSecretWithinOneHourTTL(t *testi
 	}
 }
 
-func TestAuthenticateManagementKey_NeverCachesFailuresAndPreservesIPBan(t *testing.T) {
+func TestAuthenticateManagementKey_NeverCachesFailuresWithoutBan(t *testing.T) {
 	hash, errHash := bcrypt.GenerateFromPassword([]byte("test-secret"), bcrypt.MinCost)
 	if errHash != nil {
 		t.Fatalf("bcrypt.GenerateFromPassword() error = %v", errHash)
@@ -178,7 +170,6 @@ func TestAuthenticateManagementKey_NeverCachesFailuresAndPreservesIPBan(t *testi
 				SecretKey: string(hash),
 			},
 		},
-		failedAttempts: make(map[string]*attemptInfo),
 		authCache: managementAuthCache{
 			bcryptCompare: func(hashedPassword, password []byte) error {
 				compareCalls.Add(1)
@@ -194,7 +185,7 @@ func TestAuthenticateManagementKey_NeverCachesFailuresAndPreservesIPBan(t *testi
 		t.Fatalf("bcrypt calls = %d, want 1", got)
 	}
 
-	// Four wrong attempts must each invoke bcrypt (never negative-cached) and not ban yet.
+	// Four wrong attempts must each invoke bcrypt (never negative-cached).
 	for i := 0; i < 4; i++ {
 		allowed, statusCode, errMsg := h.AuthenticateManagementKey("127.0.0.1", true, "wrong-secret")
 		if allowed || statusCode != http.StatusUnauthorized || errMsg != "invalid management key" {
@@ -205,32 +196,29 @@ func TestAuthenticateManagementKey_NeverCachesFailuresAndPreservesIPBan(t *testi
 		t.Fatalf("bcrypt calls after 4 failures = %d, want 5", got)
 	}
 
-	// A cached hit must reset the failed-attempt counter.
+	// A cached hit succeeds without another bcrypt call.
 	if allowed, _, _ := h.AuthenticateManagementKey("127.0.0.1", true, "test-secret"); !allowed {
-		t.Fatal("expected cached valid secret to succeed and reset attempts")
+		t.Fatal("expected cached valid secret to succeed")
 	}
 	if got := compareCalls.Load(); got != 5 {
 		t.Fatalf("bcrypt calls on cached hit = %d, want 5", got)
 	}
 
-	// Five consecutive failures after reset trigger the 30-minute IP ban.
+	// More failures from the same IP must never produce a ban: the valid key
+	// keeps succeeding while failures are counted, and every failure is a fresh
+	// bcrypt comparison.
 	for i := 0; i < 5; i++ {
 		allowed, statusCode, _ := h.AuthenticateManagementKey("127.0.0.1", true, "wrong-secret")
 		if allowed || statusCode != http.StatusUnauthorized {
-			t.Fatalf("post-reset failure %d = (%v, %d), want (false, 401)", i+1, allowed, statusCode)
+			t.Fatalf("failure %d = (%v, %d), want (false, 401)", i+1, allowed, statusCode)
 		}
 	}
 	if got := compareCalls.Load(); got != 10 {
-		t.Fatalf("bcrypt calls after 5 failures = %d, want 10", got)
+		t.Fatalf("bcrypt calls after 9 failures = %d, want 10", got)
 	}
-
-	// Even with the valid secret already cached, the banned IP must still receive 403.
 	allowed, statusCode, errMsg := h.AuthenticateManagementKey("127.0.0.1", true, "test-secret")
-	if allowed || statusCode != http.StatusForbidden || !strings.HasPrefix(errMsg, "IP banned due to too many failed attempts. Try again in") {
-		t.Fatalf("banned auth with cached key = (%v, %d, %q), want (false, 403, IP banned...)", allowed, statusCode, errMsg)
-	}
-	if got := compareCalls.Load(); got != 10 {
-		t.Fatalf("banned request should short-circuit before bcrypt; calls = %d, want 10", got)
+	if !allowed || statusCode != 0 || errMsg != "" {
+		t.Fatalf("valid key after repeated failures = (%v, %d, %q), want (true, 0, \"\")", allowed, statusCode, errMsg)
 	}
 }
 
@@ -250,7 +238,6 @@ func TestAuthenticateManagementKey_InvalidatesCacheOnSecretChangeAndRemoval(t *t
 				SecretKey: string(hash1),
 			},
 		},
-		failedAttempts: make(map[string]*attemptInfo),
 		authCache: managementAuthCache{
 			bcryptCompare: func(hashedPassword, password []byte) error {
 				compareCalls.Add(1)
@@ -335,7 +322,6 @@ func TestAuthenticateManagementKey_CoalescesConcurrentColdCacheLookups(t *testin
 				SecretKey: string(hash),
 			},
 		},
-		failedAttempts: make(map[string]*attemptInfo),
 		authCache: managementAuthCache{
 			bcryptCompare: func(hashedPassword, password []byte) error {
 				compareCalls.Add(1)
@@ -427,7 +413,7 @@ func TestMiddleware_AuthenticatesRealBcryptHashAndInvalidatesOnConfigV8Update(t 
 		t.Fatal(errLoad)
 	}
 
-	h := &Handler{cfg: cfg, configFilePath: path, failedAttempts: make(map[string]*attemptInfo)}
+	h := &Handler{cfg: cfg, configFilePath: path}
 	router := gin.New()
 	v8 := router.Group("/v8/management", h.Middleware())
 	v8.GET("/config/*path", h.ConfigV8)
@@ -475,7 +461,6 @@ func BenchmarkAuthenticateManagementKey_Cached(b *testing.B) {
 				SecretKey: string(hash),
 			},
 		},
-		failedAttempts: make(map[string]*attemptInfo),
 	}
 	if allowed, _, _ := h.AuthenticateManagementKey("127.0.0.1", true, "test-secret"); !allowed {
 		b.Fatal("warmup auth failed")
