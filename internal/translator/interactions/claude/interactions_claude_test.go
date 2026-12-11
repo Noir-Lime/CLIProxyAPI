@@ -824,6 +824,55 @@ func TestConvertClaudeRequestToInteractions_ToolChoiceNone(t *testing.T) {
 	}
 }
 
+func TestConvertClaudeRequestToInteractions_ToolChoiceRequiredBecomesAny(t *testing.T) {
+	// Observed 2026-12-11 against the approved pi clone: Pi's Interactions wire vocabulary is
+	// auto|none|any (google-shared.ts mapToolChoice); "required" is Claude's spelling of the same
+	// mode and must cross as "any", never as an illegal value.
+	for _, tc := range []struct {
+		name       string
+		toolChoice string
+	}{
+		{name: "string_required", toolChoice: `"required"`},
+		{name: "object_required", toolChoice: `{"type":"required"}`},
+		{name: "string_any_passthrough", toolChoice: `"any"`},
+		{name: "object_any_passthrough", toolChoice: `{"type":"any"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(`{"model":"gemini-4-hydrogen","tool_choice":` + tc.toolChoice + `,"messages":[{"role":"user","content":"hi"}]}`)
+			out, errConvert := ConvertClaudeRequestToInteractions("gemini-4-hydrogen", raw, false)
+			if errConvert != nil {
+				t.Fatalf("ConvertClaudeRequestToInteractions() error = %v", errConvert)
+			}
+			if got := ojson.GetBytesNoCopy(out, "generation_config.tool_choice").String(); got != "any" {
+				t.Fatalf("generation_config.tool_choice = %q, want any; out=%s", got, out)
+			}
+		})
+	}
+}
+
+func TestConvertClaudeRequestToInteractions_ThinkingBlockEmitsSummaryLikePi(t *testing.T) {
+	// Observed 2026-12-11: pi packages/ai/src/api/google-interactions.ts emits thought steps as
+	// {"type":"thought","signature":…,"summary":[{type:text,text}]}. Mirror that shape so Google
+	// sees Pi's exact replay representation; content stays for compat paths that keep empty blocks.
+	raw := []byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"plan step","signature":"sig_x"}]}]}`)
+	out, errConvert := ConvertClaudeRequestToInteractions("gemini-4-hydrogen", raw, false)
+	if errConvert != nil {
+		t.Fatalf("ConvertClaudeRequestToInteractions() error = %v", errConvert)
+	}
+	if got := ojson.GetBytesNoCopy(out, "input.0.type").String(); got != "thought" {
+		t.Fatalf("input.0.type = %q, want thought; out=%s", got, out)
+	}
+	if got := ojson.GetBytesNoCopy(out, "input.0.summary.0.type").String(); got != "text" {
+		t.Fatalf("input.0.summary.0.type = %q, want text; out=%s", got, out)
+	}
+	if got := ojson.GetBytesNoCopy(out, "input.0.summary.0.text").String(); got != "plan step" {
+		t.Fatalf("input.0.summary.0.text = %q, want plan step; out=%s", got, out)
+	}
+	if got := ojson.GetBytesNoCopy(out, "input.0.signature").String(); got != "sig_x" {
+		t.Fatalf("input.0.signature = %q, want sig_x; out=%s", got, out)
+	}
+}
+
 func TestConvertClaudeRequestToInteractions_SamplingNullAndTopK(t *testing.T) {
 	t.Run("forwards_valid_top_k_and_sampling_numbers", func(t *testing.T) {
 		raw := []byte(`{"model":"gemini-3.5-flash","temperature":0.7,"top_p":0.9,"top_k":40,"messages":[{"role":"user","content":"hi"}]}`)
@@ -995,8 +1044,11 @@ func TestConvertClaudeRequestToInteractions_PreservesThinkingAndToolUseSignature
 	if got := ojson.GetBytesNoCopy(out, "input.1.type").String(); got != "thought" {
 		t.Fatalf("input.1.type = %q, want thought; out=%s", got, out)
 	}
+	if got := ojson.GetBytesNoCopy(out, "input.1.summary.0.text").String(); got != "plan step" {
+		t.Fatalf("input.1.summary.0.text = %q, want plan step (Pi emits summary, not content); out=%s", got, out)
+	}
 	if got := ojson.GetBytesNoCopy(out, "input.1.content.0.text").String(); got != "plan step" {
-		t.Fatalf("input.1.content.0.text = %q, want plan step; out=%s", got, out)
+		t.Fatalf("input.1.content.0.text = %q, want plan step kept for compat paths; out=%s", got, out)
 	}
 	if got := ojson.GetBytesNoCopy(out, "input.1.signature").String(); got != "sig_thought_1" {
 		t.Fatalf("input.1.signature = %q, want sig_thought_1; out=%s", got, out)
@@ -1011,12 +1063,18 @@ func TestConvertClaudeRequestToInteractions_PreservesThinkingAndToolUseSignature
 	if ojson.GetBytesNoCopy(out, "input.2.content").Exists() {
 		t.Fatalf("signature-only thought should omit empty content in default mode; out=%s", out)
 	}
+	if ojson.GetBytesNoCopy(out, "input.2.summary").Exists() {
+		t.Fatalf("signature-only thought should omit empty summary (Pi skips it when the text is blank); out=%s", out)
+	}
 
 	if got := ojson.GetBytesNoCopy(out, "input.3.type").String(); got != "thought" {
 		t.Fatalf("input.3.type = %q, want thought; out=%s", got, out)
 	}
+	if got := ojson.GetBytesNoCopy(out, "input.3.summary.0.text").String(); got != "no sig plan" {
+		t.Fatalf("input.3.summary.0.text = %q, want no sig plan (unsigned thought keeps its text in summary); out=%s", got, out)
+	}
 	if got := ojson.GetBytesNoCopy(out, "input.3.content.0.text").String(); got != "no sig plan" {
-		t.Fatalf("input.3.content.0.text = %q, want no sig plan; out=%s", got, out)
+		t.Fatalf("input.3.content.0.text = %q, want no sig plan kept for compat paths; out=%s", got, out)
 	}
 	if ojson.GetBytesNoCopy(out, "input.3.signature").Exists() {
 		t.Fatalf("whitespace signature should be omitted on thought; out=%s", out)

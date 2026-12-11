@@ -127,7 +127,8 @@ func copyClaudeToolChoiceToInteractionsDoc(outDoc *ojson.Doc, toolChoice ojson.R
 		case "auto":
 			_ = outDoc.Set("generation_config.tool_choice", "auto")
 		case "any", "required":
-			_ = outDoc.Set("generation_config.tool_choice", "required")
+			// Pi wire vocabulary is auto|none|any (google-shared.ts mapToolChoice); "required" is our Claude spelling.
+			_ = outDoc.Set("generation_config.tool_choice", "any")
 		}
 	case ojson.JSON:
 		toolType := strings.ToLower(strings.TrimSpace(toolChoice.Get("type").String()))
@@ -137,7 +138,8 @@ func copyClaudeToolChoiceToInteractionsDoc(outDoc *ojson.Doc, toolChoice ojson.R
 		case "auto":
 			_ = outDoc.Set("generation_config.tool_choice", "auto")
 		case "any", "required":
-			_ = outDoc.Set("generation_config.tool_choice", "required")
+			// Pi wire vocabulary is auto|none|any (google-shared.ts mapToolChoice); "required" is our Claude spelling.
+			_ = outDoc.Set("generation_config.tool_choice", "any")
 		case "tool":
 			name := strings.TrimSpace(toolChoice.Get("name").String())
 			if name != "" {
@@ -252,10 +254,18 @@ func appendClaudeMessageToInteractions(items *[][]byte, pendingToolUseIDs *[]str
 			text := part.Get("thinking").String()
 			signature := claudeSignature(part)
 			if text != "" || signature != "" || preserveEmptyThinkingBlocks {
+				// Pi emits thought steps as {"type":"thought", "summary":[{type:text,text}],
+				// "signature":…} and never a content array there (google-interactions.ts
+				// convertMessages). The Gemini Interactions schema strips a thought's content as
+				// unsupported, so emit BOTH fields while the text is in hand: summary survives the
+				// sanitizer on every path, content survives compat paths that keep empty blocks.
 				var stepDoc *ojson.Doc
 				if text != "" || preserveEmptyThinkingBlocks {
-					stepDoc = ojson.NewDocString(`{"type":"thought","content":[{"type":"text","text":""}]}`)
-					_ = stepDoc.Set("content.0.text", text)
+					stepDoc = ojson.NewDocString(`{"type":"thought","summary":[{"type":"text","text":""}]}`)
+					_ = stepDoc.Set("summary.0.text", text)
+					contentPart := []byte(`{"type":"text","text":""}`)
+					contentPart, _ = ojson.SetBytes(contentPart, "text", text)
+					_ = stepDoc.SetRawBytes("content", translatorcommon.JoinRawArray([][]byte{contentPart}))
 				} else {
 					stepDoc = ojson.NewDocString(`{"type":"thought"}`)
 				}
