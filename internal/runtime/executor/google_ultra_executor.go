@@ -589,6 +589,10 @@ func resolveGoogleUltraInteractionsURL(auth *cliproxyauth.Auth) string {
 	return fmt.Sprintf("%s/%s/interactions:createPerUserQuota", baseURL, googleultra.DefaultAPIVersion)
 }
 
+// applyGoogleUltraHeaders builds the exact header set Pi sends on a per-user-quota request:
+// Content-Type, Authorization, User-Agent (the configured client-version), and Accept when
+// streaming. Pi sends neither x-goog-api-client nor Api-Revision here, so both are removed even
+// though credential attributes may have added them; billing and DPoP headers are stripped too.
 func applyGoogleUltraHeaders(req *http.Request, auth *cliproxyauth.Auth, accessToken, clientVersion string, clientHeaders http.Header, stream bool) {
 	if req == nil {
 		return
@@ -609,19 +613,19 @@ func applyGoogleUltraHeaders(req *http.Request, auth *cliproxyauth.Auth, accessT
 	}
 	util.ApplyCustomHeadersFromAttrs(req, attrs, clientHeaders)
 
-	// Per-user quota requests enforce required attribution/revision headers and strip billing or DPoP headers.
+	// Strip billing, DPoP, and the attribution/revision headers Pi never sends here.
 	req.Header.Del("x-goog-api-key")
 	req.Header.Del("x-goog-user-project")
 	req.Header.Del("DPoP")
+	req.Header.Del("Api-Revision")
 	if strings.TrimSpace(accessToken) != "" {
 		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(accessToken))
 	} else {
 		req.Header.Del("Authorization")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Api-Revision", helps.GeminiInteractionsAPIRevision)
 	if clientVersion != "" {
-		req.Header.Set("x-goog-api-client", clientVersion)
+		req.Header.Del("x-goog-api-client")
 		req.Header.Set("User-Agent", clientVersion)
 	}
 }

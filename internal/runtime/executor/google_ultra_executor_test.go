@@ -74,12 +74,13 @@ func TestGoogleUltraExecutor_ExecuteStreamHeadersPayloadAndBarrier(t *testing.T)
 		ID:       "google-ultra-test.json",
 		Provider: constant.GoogleUltra,
 		Attributes: map[string]string{
-			"base_url":              srv.URL,
-			"header:X-Goog-Api-Key": "must-be-stripped",
-			"header:DPoP":           "must-be-stripped",
-			"header:Api-Revision":   "1999-01-01",
-			"header:User-Agent":     "custom-ua/1.0",
-			"header:X-Trace":        "keep-me",
+			"base_url":                 srv.URL,
+			"header:X-Goog-Api-Key":    "must-be-stripped",
+			"header:DPoP":              "must-be-stripped",
+			"header:Api-Revision":      "1999-01-01",
+			"header:User-Agent":        "custom-ua/1.0",
+			"header:X-Trace":           "keep-me",
+			"header:x-goog-api-client": "attr-client/1.0",
 		},
 		Metadata: map[string]any{
 			"access_token": "ultra-access-token",
@@ -119,14 +120,17 @@ func TestGoogleUltraExecutor_ExecuteStreamHeadersPayloadAndBarrier(t *testing.T)
 	if gotHeaders.Get("Authorization") != "Bearer ultra-access-token" {
 		t.Fatalf("Authorization = %q, want Bearer ultra-access-token", gotHeaders.Get("Authorization"))
 	}
-	if gotHeaders.Get("Api-Revision") != "2026-05-20" {
-		t.Fatalf("Api-Revision = %q, want 2026-05-20", gotHeaders.Get("Api-Revision"))
+	// Pi sends no Api-Revision and no x-goog-api-client on per-user-quota requests, so both
+	// are removed even when credential attributes injected them (observed issue: CPA's own
+	// default leaked both into the wire capture of 2026-12-11).
+	if gotHeaders.Get("Api-Revision") != "" {
+		t.Fatalf("Api-Revision = %q, want empty (Pi sends none)", gotHeaders.Get("Api-Revision"))
+	}
+	if gotHeaders.Get("x-goog-api-client") != "" {
+		t.Fatalf("x-goog-api-client = %q, want empty (Pi sends none)", gotHeaders.Get("x-goog-api-client"))
 	}
 	if gotHeaders.Get("User-Agent") != "custom-ultra/9.9.9" {
 		t.Fatalf("User-Agent = %q, want custom-ultra/9.9.9", gotHeaders.Get("User-Agent"))
-	}
-	if gotHeaders.Get("x-goog-api-client") != "custom-ultra/9.9.9" {
-		t.Fatalf("x-goog-api-client = %q, want custom-ultra/9.9.9", gotHeaders.Get("x-goog-api-client"))
 	}
 	if gotHeaders.Get("X-Goog-Api-Key") != "" || gotHeaders.Get("X-Goog-User-Project") != "" || gotHeaders.Get("DPoP") != "" {
 		t.Fatalf("forbidden headers leaked: api-key=%q user-project=%q dpop=%q", gotHeaders.Get("X-Goog-Api-Key"), gotHeaders.Get("X-Goog-User-Project"), gotHeaders.Get("DPoP"))
