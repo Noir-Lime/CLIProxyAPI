@@ -100,8 +100,8 @@ func TestOpenAICompatExecutorToolResultContentByInputModalities(t *testing.T) {
 				if toolContent.Type != ojson.String {
 					t.Fatalf("tool content type = %s, want string; body=%s", toolContent.Type, string(gotBody))
 				}
-				if toolContent.String() != "image inspected" {
-					t.Fatalf("tool content = %q, want %q", toolContent.String(), "image inspected")
+				if want := "image inspected\n\n[Tool attachment 1]"; toolContent.String() != want {
+					t.Fatalf("tool content = %q, want %q", toolContent.String(), want)
 				}
 				if !strings.Contains(string(gotBody), "image_url") {
 					t.Fatalf("multimodal model did not receive relayed image_url part:\n%s", string(gotBody))

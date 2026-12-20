@@ -7,6 +7,18 @@ import (
 	"github.com/MoeForge/moego/ojson"
 )
 
+// MarkToolError preserves a failed tool's meaning on OpenAI formats with no
+// is_error field. Only explicit failures use this; never infer failure from text.
+func MarkToolError(text string) string {
+	if strings.HasPrefix(text, "Error: ") {
+		return text
+	}
+	if text == "" {
+		return "Error: tool call failed."
+	}
+	return "Error: " + text
+}
+
 // AlignOpenAIToolCallMessages reorders tool result messages to immediately follow
 // the assistant message that issued their matching tool_calls by tool_call_id.
 // It preserves original message order, content parts, reasoning fields, and numeric

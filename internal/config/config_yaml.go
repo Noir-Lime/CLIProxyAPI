@@ -102,6 +102,16 @@ func renderConfigSave(data []byte, persistCfg *Config, migrating bool) ([]byte, 
 		}
 	}
 	if persistCfg != nil {
+		// Both layouts default to visible commentary. Leave an omitted default out of the
+		// file, but seed a new opt-out so zero-value pruning cannot drop it.
+		const commentary = "client.claude.show-codex-commentary"
+		if yamlPath(original.Content[0], commentary) == nil {
+			if persistCfg.Client.Claude.ShowCodexCommentary {
+				deleteYAMLPath(generated.Content[0], commentary)
+			} else {
+				setYAMLPath(original.Content[0], commentary, yamlPath(generated.Content[0], commentary))
+			}
+		}
 		if len(NormalizeCodexExtraUserAgents(persistCfg.Client.Codex.ExtraUserAgents)) == 0 {
 			deleteYAMLPath(original.Content[0], "client.codex.extra-user-agents")
 		}

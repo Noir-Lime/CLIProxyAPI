@@ -245,7 +245,7 @@ func translateRequestWithAPIKeyModelCompatibilityForExecutor(ctx context.Context
 	case from == sdktranslator.FormatClaude && to == sdktranslator.FormatInteractions:
 		translated, convertErr = interactionsclaude.ConvertClaudeRequestToInteractionsWithCompat(model, payload, stream)
 	case from == sdktranslator.FormatClaude && to == sdktranslator.FormatOpenAI:
-		translated, convertErr = openaiclaude.ConvertClaudeRequestToOpenAIWithCompat(model, payload, stream)
+		translated, convertErr = openaiclaude.ConvertClaudeRequestToOpenAIContext(ctx, model, payload, stream, true)
 	case from == sdktranslator.FormatOpenAI && to == sdktranslator.FormatClaude:
 		translated, convertErr = openaichatclaude.ConvertOpenAIRequestToClaudeWithCompatContext(ctx, model, payload, stream)
 	case from == sdktranslator.FormatOpenAIResponse && to == sdktranslator.FormatClaude:

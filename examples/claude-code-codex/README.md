@@ -7,21 +7,18 @@ the upstream model or make the connection an Anthropic subscription session.
 ## Public progress during tool use
 
 Codex distinguishes public `commentary` messages from `final_answer` messages.
-By default, the Claude translator carries commentary as a `thinking` block. This
-keeps existing text-only and speech consumers from receiving both a preamble and
-a final answer. In an interactive coding session, however, progress and answers
-to questions asked during a tool loop can consequently appear hidden.
-
-To show that public text:
+The v8 server shows public progress as text by default, so a tool-loop update
+is not hidden inside a thinking block. For text-only or speech clients that
+should receive only the final answer as text, disable progress mirroring:
 
 ```yaml
 client:
   claude:
-    show-codex-commentary: true
+    show-codex-commentary: false
 ```
 
-The default is `false`. `CPA_VISIBLE_CODEX_COMMENTARY=1` also enables the option
-for deployments and embedded translation callers using environment settings.
+Direct SDK callers without server configuration still default to no mirroring.
+`CPA_VISIBLE_CODEX_COMMENTARY=1` forces mirroring on even with an explicit opt-out.
 The display policy is captured for each request; reloading the configuration
 does not change the representation halfway through an existing stream.
 

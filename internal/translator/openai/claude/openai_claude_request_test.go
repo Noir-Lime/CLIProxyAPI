@@ -741,15 +741,15 @@ func TestConvertClaudeRequestToOpenAI_ToolResultTextAndImageContent(t *testing.T
 		t.Fatalf("Expected 3 messages, got %d. Messages: %s", len(messages), resultJSON.Get("messages").Raw)
 	}
 
-	// The tool message keeps only the textual payload; OpenAI drops image parts there.
+	// Tool content remains text-only and references the relayed image in place.
 	if got := messages[1].Get("role").String(); got != "tool" {
 		t.Fatalf("Expected second message role %q, got %q", "tool", got)
 	}
 	if messages[1].Get("content").IsArray() {
 		t.Fatalf("Tool content must not be an array, got %s", messages[1].Get("content").Raw)
 	}
-	if got := messages[1].Get("content").String(); got != "tool ok" {
-		t.Fatalf("Expected tool content %q, got %q", "tool ok", got)
+	if got, want := messages[1].Get("content").String(), "tool ok\n\n[Tool attachment 1]"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 
 	// The image is relayed as a user message directly after the tool result.
@@ -761,8 +761,8 @@ func TestConvertClaudeRequestToOpenAI_ToolResultTextAndImageContent(t *testing.T
 	if !relayContent.IsArray() {
 		t.Fatalf("Expected relay content array, got %s", relayContent.Raw)
 	}
-	if got := relayContent.Get("0.text").String(); got != toolResultImageRelayNotice {
-		t.Fatalf("Expected relay notice %q, got %q", toolResultImageRelayNotice, got)
+	if got, want := relayContent.Get("0.text").String(), toolResultImageRelayNotice+" Starting at tool attachment 1."; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 	if got := relayContent.Get("1.type").String(); got != "image_url" {
 		t.Fatalf("Expected relay content type %q, got %q", "image_url", got)
@@ -810,8 +810,8 @@ func TestConvertClaudeRequestToOpenAI_ToolResultURLImageOnly(t *testing.T) {
 	}
 
 	// An image-only tool_result still needs a non-empty text payload on the tool message.
-	if got := messages[1].Get("content").String(); got != toolResultImagePlaceholder {
-		t.Fatalf("Expected tool content %q, got %q", toolResultImagePlaceholder, got)
+	if got, want := messages[1].Get("content").String(), "[Tool attachment 1]"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 
 	relayContent := messages[2].Get("content")
@@ -875,8 +875,8 @@ func TestConvertClaudeRequestToOpenAI_ToolResultImageMergesIntoUserText(t *testi
 	if got := len(content.Array()); got != 3 {
 		t.Fatalf("Expected 3 user content parts, got %d: %s", got, content.Raw)
 	}
-	if got := content.Get("0.text").String(); got != toolResultImageRelayNotice {
-		t.Fatalf("Expected relay notice %q, got %q", toolResultImageRelayNotice, got)
+	if got, want := content.Get("0.text").String(), toolResultImageRelayNotice+" Starting at tool attachment 1."; got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 	if got := content.Get("1.type").String(); got != "image_url" {
 		t.Fatalf("Expected second part type %q, got %q", "image_url", got)
@@ -942,13 +942,13 @@ func TestConvertClaudeRequestToOpenAI_MultipleToolResultsWithImages(t *testing.T
 	if got := messages[1].Get("role").String(); got != "tool" || messages[1].Get("tool_call_id").String() != "call_1" {
 		t.Fatalf("Expected tool 1 message, got: %s", messages[1].Raw)
 	}
-	if got := messages[1].Get("content").String(); got != "result 1" {
+	if got := messages[1].Get("content").String(); got != "result 1\n\n[Tool attachment 1]" {
 		t.Fatalf("Expected tool 1 content 'result 1', got %q", got)
 	}
 	if got := messages[2].Get("role").String(); got != "tool" || messages[2].Get("tool_call_id").String() != "call_2" {
 		t.Fatalf("Expected tool 2 message, got: %s", messages[2].Raw)
 	}
-	if got := messages[2].Get("content").String(); got != toolResultImagePlaceholder {
+	if got := messages[2].Get("content").String(); got != "[Tool attachment 2]" {
 		t.Fatalf("Expected tool 2 placeholder, got %q", got)
 	}
 	if got := messages[3].Get("role").String(); got != "user" {
@@ -958,7 +958,7 @@ func TestConvertClaudeRequestToOpenAI_MultipleToolResultsWithImages(t *testing.T
 	if len(relayContent) != 3 {
 		t.Fatalf("Expected 3 parts in relay (notice + 2 images), got %d: %s", len(relayContent), messages[3].Get("content").Raw)
 	}
-	if got := relayContent[0].Get("text").String(); got != toolResultImageRelayNotice {
+	if got := relayContent[0].Get("text").String(); got != toolResultImageRelayNotice+" Starting at tool attachment 1." {
 		t.Fatalf("Expected notice %q, got %q", toolResultImageRelayNotice, got)
 	}
 	if got := relayContent[1].Get("image_url.url").String(); got != "data:image/png;base64,img1" {
@@ -1961,8 +1961,8 @@ func TestConvertClaudeRequestToOpenAI_ToolResultDocumentRelayedAsFilePart(t *tes
 		if len(messages) != 3 {
 			t.Fatalf("expected 3 messages, got %d: %s", len(messages), out)
 		}
-		if got := messages[1].Get("content").String(); got != "Loaded sample.pdf" {
-			t.Fatalf("tool message content = %q, want Loaded sample.pdf", got)
+		if got, want := messages[1].Get("content").String(), "Loaded sample.pdf\n\n[Tool attachment 1]"; got != want {
+			t.Fatalf("got %q, want %q", got, want)
 		}
 		relay := messages[2]
 		if relay.Get("role").String() != "user" {
@@ -1992,11 +1992,11 @@ func TestConvertClaudeRequestToOpenAI_ToolResultDocumentRelayedAsFilePart(t *tes
 		if len(messages) != 3 {
 			t.Fatalf("expected 3 messages, got %d: %s", len(messages), out)
 		}
-		if got := messages[1].Get("content").String(); got != toolResultDocumentPlaceholder {
-			t.Fatalf("tool message content = %q, want %q", got, toolResultDocumentPlaceholder)
+		if got, want := messages[1].Get("content").String(), "[Tool attachment 1]"; got != want {
+			t.Fatalf("got %q, want %q", got, want)
 		}
-		if got := messages[2].Get("content.0.text").String(); got != toolResultDocumentRelayNotice {
-			t.Fatalf("relay notice = %q, want %q", got, toolResultDocumentRelayNotice)
+		if got, want := messages[2].Get("content.0.text").String(), toolResultDocumentRelayNotice+" Starting at tool attachment 1."; got != want {
+			t.Fatalf("got %q, want %q", got, want)
 		}
 		filePart := messages[2].Get("content.1")
 		if filePart.Get("type").String() != "file" || filePart.Get("file.file_data").String() != "data:application/pdf;base64,JVBERi0xLjQK" {
@@ -2023,11 +2023,11 @@ func TestConvertClaudeRequestToOpenAI_ToolResultDocumentRelayedAsFilePart(t *tes
 		if len(messages) != 3 {
 			t.Fatalf("expected 3 messages, got %d: %s", len(messages), out)
 		}
-		if got := messages[1].Get("content").String(); got != toolResultDocumentPlaceholder {
-			t.Fatalf("tool message content = %q, want %q", got, toolResultDocumentPlaceholder)
+		if got, want := messages[1].Get("content").String(), "[Tool attachment 1]"; got != want {
+			t.Fatalf("got %q, want %q", got, want)
 		}
-		if got := messages[2].Get("content.0.text").String(); got != toolResultDocumentRelayNotice {
-			t.Fatalf("relay notice = %q, want %q", got, toolResultDocumentRelayNotice)
+		if got, want := messages[2].Get("content.0.text").String(), toolResultDocumentRelayNotice+" Starting at tool attachment 1."; got != want {
+			t.Fatalf("got %q, want %q", got, want)
 		}
 		filePart := messages[2].Get("content.1")
 		if filePart.Get("type").String() != "file" || filePart.Get("file.file_data").String() != "data:application/pdf;base64,JVBERi0xLjQK" {
@@ -2055,15 +2055,15 @@ func TestConvertClaudeRequestToOpenAI_ToolResultDocumentRelayedAsFilePart(t *tes
 		if len(messages) != 3 {
 			t.Fatalf("expected 3 messages, got %d: %s", len(messages), out)
 		}
-		if got := messages[1].Get("content").String(); got != "Loaded files" {
-			t.Fatalf("tool message content = %q, want Loaded files", got)
+		if got, want := messages[1].Get("content").String(), "Loaded files\n\n[Tool attachment 1]\n\n[Tool attachment 2]"; got != want {
+			t.Fatalf("got %q, want %q", got, want)
 		}
 		relayContent := messages[2].Get("content").Array()
 		if len(relayContent) != 3 {
 			t.Fatalf("expected 3 relay parts, got %d: %s", len(relayContent), messages[2].Get("content").Raw)
 		}
-		if got := relayContent[0].Get("text").String(); got != toolResultMediaRelayNotice {
-			t.Fatalf("relay[0] = %q, want %q", got, toolResultMediaRelayNotice)
+		if got, want := relayContent[0].Get("text").String(), toolResultMediaRelayNotice+" Starting at tool attachment 1."; got != want {
+			t.Fatalf("got %q, want %q", got, want)
 		}
 		if relayContent[1].Get("type").String() != "image_url" {
 			t.Fatalf("relay[1] = %s, want image_url", relayContent[1].Raw)
@@ -2141,8 +2141,8 @@ func TestConvertClaudeRequestToOpenAI_ToolResultDocumentRelayedAsFilePart(t *tes
 		if len(messages) != 3 {
 			t.Fatalf("expected 3 messages, got %d: %s", len(messages), out)
 		}
-		if got := messages[1].Get("content").String(); got != toolResultUnsupportedDocumentPlaceholder {
-			t.Fatalf("tool message content = %q, want %q", got, toolResultUnsupportedDocumentPlaceholder)
+		if got, want := messages[1].Get("content").String(), "[Tool attachment 1]\n\n"+toolResultUnsupportedDocumentPlaceholder; got != want {
+			t.Fatalf("got %q, want %q", got, want)
 		}
 		filePart := messages[2].Get("content.1")
 		if filePart.Get("type").String() != "file" || filePart.Get("file.file_data").String() != "data:application/pdf;base64,JVBERi0xLjQK" {

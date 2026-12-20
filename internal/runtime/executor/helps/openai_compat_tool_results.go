@@ -7,10 +7,11 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
 )
 
 const (
-	openAIToolResultImageOmittedText    = "[image omitted: unsupported by upstream]"
+	openAIToolResultImageOmittedText    = translatorcommon.ChatToolImageOmitted
 	claudeToolResultImageRelayNotice    = "Images returned by the preceding tool call(s):"
 	claudeToolResultMediaRelayNotice    = "Media returned by the preceding tool call(s):"
 	claudeToolResultDocumentRelayNotice = "Documents returned by the preceding tool call(s):"

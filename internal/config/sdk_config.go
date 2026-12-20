@@ -154,7 +154,7 @@ type ClientConfig struct {
 // ClaudeClientConfig controls client-facing Claude protocol compatibility.
 type ClaudeClientConfig struct {
 	// ShowCodexCommentary mirrors public Codex progress into visible Claude text.
-	// Default false preserves the existing hidden-commentary behavior.
+	// Loaded configurations default to true; explicit false hides commentary.
 	ShowCodexCommentary bool `yaml:"show-codex-commentary" json:"show-codex-commentary"`
 }
 

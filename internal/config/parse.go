@@ -82,6 +82,7 @@ func validateStartupConfig(data []byte, optional bool) (*startupConfig, error) {
 	cfg.Discovery.Subtypes = []string{"_chat-completions", "_responses", "_messages", "_generate-content", "_interactions"}
 	cfg.RemoteManagement.PanelGitHubRepository = DefaultPanelGitHubRepository
 	cfg.CredentialInFlight = DefaultCredentialInFlightConfig()
+	cfg.Client.Claude.ShowCodexCommentary = true
 
 	if err == nil {
 		err = docs[0].Decode(&cfg)

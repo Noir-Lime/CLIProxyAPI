@@ -574,6 +574,9 @@ func convertClaudeRequestToCodex(modelName string, inputRawJSON []byte, stream, 
 							_ = functionCallOutputMessageDoc.Set("output", messageContentResult.Get("content").String())
 						}
 
+						if messageContentResult.Get("is_error").Type == ojson.True {
+							markFailedFunctionOutput(functionCallOutputMessageDoc)
+						}
 						inputItems = append(inputItems, functionCallOutputMessageDoc.Bytes())
 						turnSendable++
 					}
@@ -1480,4 +1483,25 @@ func codexToolResultDocumentParts(part ojson.Result) [][]byte {
 		return [][]byte{docPart}
 	}
 	return [][]byte{codexUnsupportedDocumentPart()}
+}
+
+// Responses has no is_error field. Keep the original output shape and media
+// order, adding a separate text part only if the output starts with media.
+func markFailedFunctionOutput(doc *ojson.Doc) {
+	output := doc.Get("output")
+	if !output.IsArray() {
+		_ = doc.Set("output", translatorcommon.MarkToolError(output.String()))
+		return
+	}
+	if output.Get("0.type").String() == "input_text" {
+		_ = doc.Set("output.0.text", translatorcommon.MarkToolError(output.Get("0.text").String()))
+		return
+	}
+	marker := ojson.NewDocString(`{"type":"input_text"}`)
+	_ = marker.Set("text", translatorcommon.MarkToolError(""))
+	parts := [][]byte{marker.Bytes()}
+	for _, part := range output.Array() {
+		parts = append(parts, []byte(part.Raw))
+	}
+	translatorcommon.SetRawArrayItemsDoc(doc, "output", parts)
 }
