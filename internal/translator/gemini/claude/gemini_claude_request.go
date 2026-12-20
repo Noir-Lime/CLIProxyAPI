@@ -6,6 +6,8 @@
 package claude
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
@@ -84,7 +86,37 @@ func convertClaudeRequestToGemini(modelName string, inputRawJSON []byte, _ bool,
 		contentItems := translatorcommon.NewRawArrayItems(messagesResult.Get("#").Int())
 		toolNameByID := make(map[string]string)
 		var pendingToolUseIDs []string
-		messagesResult.ForEach(func(_, messageResult ojson.Result) bool {
+		var userParts [][]byte
+		flushUser := func() {
+			if len(userParts) > 0 {
+				lastReceipt := -1
+				for i, part := range userParts {
+					if ojson.GetBytesNoCopy(part, "functionResponse").Exists() {
+						lastReceipt = i
+					}
+				}
+				if lastReceipt >= 0 && lastReceipt+1 < len(userParts) {
+					contentItems = append(contentItems, geminiContentWithParts("user", translatorcommon.ReorderGeminiUserParts(userParts[:lastReceipt+1])))
+					userParts = userParts[lastReceipt+1:]
+				}
+				contentItems = append(contentItems, geminiContentWithParts("user", translatorcommon.ReorderGeminiUserParts(userParts)))
+				userParts = nil
+			}
+		}
+		appendContent := func(role string, parts [][]byte) {
+			if len(parts) == 0 {
+				return
+			}
+			// Coalesce adjacent user turns before splitting steering after the receipt batch.
+			if role == "user" {
+				userParts = append(userParts, parts...)
+				return
+			}
+			flushUser()
+			contentItems = append(contentItems, geminiContentWithParts(role, parts))
+		}
+		var toolResultErr error
+		messagesResult.ForEach(func(messageIndex, messageResult ojson.Result) bool {
 			roleResult := messageResult.Get("role")
 			if roleResult.Type != ojson.String {
 				return true
@@ -109,7 +141,7 @@ func convertClaudeRequestToGemini(modelName string, inputRawJSON []byte, _ bool,
 					part := []byte(`{"text":""}`)
 					part, _ = ojson.SetBytes(part, "text", reminderText)
 					partItems = append(partItems, part)
-					contentItems = append(contentItems, geminiContentWithParts(role, partItems))
+					appendContent(role, partItems)
 				}
 				return true
 			}
@@ -200,24 +232,16 @@ func convertClaudeRequestToGemini(modelName string, inputRawJSON []byte, _ bool,
 							funcName = toolCallID
 						}
 						funcName = util.SanitizeFunctionName(funcName)
-						toolResult := util.ConvertClaudeToolResult(contentResult)
 						partDoc := ojson.NewDocString(`{"functionResponse":{"name":"","response":{}}}`)
 						_ = partDoc.Set("functionResponse.id", toolCallID)
 						_ = partDoc.Set("functionResponse.name", funcName)
 						resultPath := "functionResponse.response.result"
-						if toolResult.IsError {
+						if contentResult.Get("is_error").Type == ojson.True {
 							resultPath = "functionResponse.response.error"
 						}
-						if toolResult.ResultIsRaw {
-							translatorcommon.SetGeminiFunctionResponseRawDoc(partDoc, resultPath, toolResult.Result)
-						} else {
-							_ = partDoc.Set(resultPath, toolResult.Result)
-						}
-						for _, img := range toolResult.Images {
-							imagePartDoc := ojson.NewDocString(`{"inlineData":{"mimeType":"","data":""}}`)
-							_ = imagePartDoc.Set("inlineData.mimeType", img.MimeType)
-							_ = imagePartDoc.Set("inlineData.data", img.Data)
-							_ = partDoc.SetRawBytes("functionResponse.parts.-1", imagePartDoc.Bytes())
+						if errResult := setOrderedGeminiToolResult(partDoc, resultPath, contentResult.Get("content")); errResult != nil {
+							toolResultErr = &translatorcommon.UnsupportedPartError{Type: fmt.Sprintf("messages[%d].content[%d]: %v", messageIndex.Int(), contentIndex.Int(), errResult)}
+							return false
 						}
 						partItems = append(partItems, partDoc.Bytes())
 
@@ -267,24 +291,26 @@ func convertClaudeRequestToGemini(modelName string, inputRawJSON []byte, _ bool,
 					}
 					return true
 				})
-				if role == "user" {
-					partItems = translatorcommon.ReorderGeminiUserParts(partItems)
+				if toolResultErr != nil {
+					return false
 				}
 				if originalRole == "user" {
 					// Whitespace-only text is forwarded but never keeps an emptied turn alive.
 					drops.EndTurn(translatorcommon.CountSendableGeminiParts(partItems))
 				}
-				if len(partItems) > 0 {
-					contentItems = append(contentItems, geminiContentWithParts(role, partItems))
-				}
+				appendContent(role, partItems)
 			} else if contentsResult.Type == ojson.String {
 				part := []byte(`{"text":""}`)
 				part, _ = ojson.SetBytes(part, "text", contentsResult.String())
 				partItems = append(partItems, part)
-				contentItems = append(contentItems, geminiContentWithParts(role, partItems))
+				appendContent(role, partItems)
 			}
 			return true
 		})
+		if toolResultErr != nil {
+			return nil, toolResultErr
+		}
+		flushUser()
 
 		// Strip a trailing model turn with unanswered function calls.
 		if len(contentItems) > 0 {
@@ -303,8 +329,7 @@ func convertClaudeRequestToGemini(modelName string, inputRawJSON []byte, _ bool,
 				}
 			}
 		}
-		contentItems = translatorcommon.AlignGeminiFunctionResponses(translatorcommon.MergeAdjacentGeminiContents(contentItems))
-		translatorcommon.SetRawArrayItemsDoc(outDoc, "contents", contentItems)
+		translatorcommon.SetRawArrayItemsDoc(outDoc, "contents", translatorcommon.AlignGeminiFunctionResponses(contentItems))
 	}
 
 	// tools
@@ -454,6 +479,62 @@ func claudeBase64InlineData(source ojson.Result) []byte {
 	_ = partDoc.Set("inline_data.mime_type", mimeType)
 	_ = partDoc.Set("inline_data.data", data)
 	return partDoc.Bytes()
+}
+
+// Gemini functionResponse parts accept only media. A displayName/$ref pair puts each
+// attachment back at its original position in the structured result without copying its data.
+func setOrderedGeminiToolResult(doc *ojson.Doc, path string, content ojson.Result) error {
+	if content.Type == ojson.String {
+		return doc.Set(path, content.String())
+	}
+	blocks := content.Array()
+	var result *ojson.Doc
+	for index, block := range blocks {
+		kind := block.Get("type").String()
+		source := block.Get("source")
+		if kind != "image" && kind != "document" && kind != "container_upload" {
+			continue
+		}
+		if kind == "document" {
+			if _, ok := translatorcommon.ClaudeDocumentTextBlock(block); ok {
+				continue
+			}
+		}
+		mimeType := source.Get("media_type").String()
+		data := source.Get("data").String()
+		if source.Get("type").String() != "base64" || mimeType == "" || data == "" {
+			return fmt.Errorf("unsupported tool_result %s at position %d: expected base64 media with a MIME type", kind, index)
+		}
+		if result == nil {
+			if translatorcommon.ContainsJSONRef(content) {
+				return fmt.Errorf("unsupported tool_result: Gemini interprets structured $ref fields as media references")
+			}
+			result = ojson.NewDocString(content.Raw)
+		}
+		name := fmt.Sprintf("tool-result-part-%d", index)
+		part := ojson.NewDocString(`{"inlineData":{}}`)
+		_ = part.Set("inlineData.mimeType", mimeType)
+		_ = part.Set("inlineData.data", data)
+		_ = part.Set("inlineData.displayName", name)
+		_ = doc.SetRawBytes("functionResponse.parts.-1", part.Bytes())
+		ref := ojson.NewDocString(`{}`)
+		_ = ref.Set("$ref", name)
+		if content.IsObject() {
+			return doc.SetRawBytes(path, ref.Bytes())
+		}
+		if err := result.SetRawBytes(strconv.Itoa(index), ref.Bytes()); err != nil {
+			return err
+		}
+	}
+	if result != nil {
+		return doc.SetRawBytes(path, result.Bytes())
+	}
+	value := util.ConvertClaudeToolResultContent(content)
+	if value.ResultIsRaw {
+		translatorcommon.SetGeminiFunctionResponseRawDoc(doc, path, value.Result)
+		return nil
+	}
+	return doc.Set(path, value.Result)
 }
 
 func geminiContentWithParts(role string, parts [][]byte) []byte {

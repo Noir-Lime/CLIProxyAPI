@@ -37,7 +37,7 @@ func TestConvertClaudeRequestToGemini_PreservesToolResultErrors(t *testing.T) {
 		{
 			name:         "failed_text_and_image",
 			fields:       `"is_error":true,"content":[{"type":"text","text":"permission denied"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGVsbG8="}}]`,
-			wantResponse: `{"error":{"type":"text","text":"permission denied"}}`,
+			wantResponse: `{"error":[{"type":"text","text":"permission denied"},{"$ref":"tool-result-part-1"}]}`,
 			wantImage:    true,
 		},
 		{
@@ -89,7 +89,7 @@ func TestConvertClaudeRequestToGemini_PreservesToolResultErrors(t *testing.T) {
 						t.Fatalf("tool result parts = %d, want 1: %s", len(parts), ojson.GetBytesNoCopy(output, "contents.1").Raw)
 					}
 					if tt.wantImage {
-						if got := response.Get("parts.0.inlineData").Raw; got != `{"mimeType":"image/png","data":"aGVsbG8="}` {
+						if got := response.Get("parts.0.inlineData").Raw; got != `{"mimeType":"image/png","data":"aGVsbG8=","displayName":"tool-result-part-1"}` {
 							t.Fatalf("functionResponse.parts[0].inlineData = %s", got)
 						}
 					} else if response.Get("parts").Exists() {

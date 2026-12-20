@@ -6,6 +6,8 @@
 package claude
 
 import (
+	"context"
+	"strconv"
 	"strings"
 
 	"github.com/MoeForge/moego/base64"
@@ -20,17 +22,23 @@ import (
 // It extracts the model name, system instruction, message contents, and tool declarations
 // from the raw JSON request and returns them in the format expected by the OpenAI API.
 func ConvertClaudeRequestToOpenAI(modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
-	return convertClaudeRequestToOpenAI(modelName, inputRawJSON, stream, false, false)
-
+	return ConvertClaudeRequestToOpenAIContext(context.Background(), modelName, inputRawJSON, stream, false)
 }
 
 // ConvertClaudeRequestToOpenAIWithCompat preserves assistant thinking text
 // for configured compatibility endpoints.
 func ConvertClaudeRequestToOpenAIWithCompat(modelName string, inputRawJSON []byte, stream bool) ([]byte, error) {
-	return convertClaudeRequestToOpenAI(modelName, inputRawJSON, stream, true, false)
+	return ConvertClaudeRequestToOpenAIContext(context.Background(), modelName, inputRawJSON, stream, true)
 }
 
-func convertClaudeRequestToOpenAI(modelName string, inputRawJSON []byte, stream, preserveThinkingBlocks, inlineToolMedia bool) ([]byte, error) {
+// ConvertClaudeRequestToOpenAIContext applies the route's media policy at the
+// tool boundary, before Chat's text-only tool messages lose media ownership.
+func ConvertClaudeRequestToOpenAIContext(ctx context.Context, modelName string, inputRawJSON []byte, stream, preserveThinkingBlocks bool) ([]byte, error) {
+	var inlineToolMedia, omitImages bool
+	if ctx != nil {
+		inlineToolMedia, _ = ctx.Value(translatorcommon.InlineChatToolMediaKey{}).(bool)
+		omitImages, _ = ctx.Value(translatorcommon.OmitChatToolImagesKey{}).(bool)
+	}
 	// The internal commentary marker must be restored as assistant text before
 	// any thinking handling, so it is never dropped or mapped to reasoning.
 	rawJSON, _ := sigcompat.RestoreCodexCommentaryMarkers(inputRawJSON)
@@ -162,6 +170,7 @@ func convertClaudeRequestToOpenAI(modelName string, inputRawJSON []byte, stream,
 		var pendingToolUseIDs []string
 		var pendingSystemReminders [][]byte
 		toolNameByID := make(map[string]string)
+		var relayedMediaCount int
 
 		messages.ForEach(func(_, message ojson.Result) bool {
 			role := message.Get("role").String()
@@ -268,7 +277,10 @@ func convertClaudeRequestToOpenAI(modelName string, inputRawJSON []byte, stream,
 						if toolName := toolNameByID[toolUseID]; toolName != "" {
 							_ = toolResultDoc.Set("name", toolName)
 						}
-						toolResultContent, toolResultImages := convertClaudeToolResultContent(part.Get("content"), inlineToolMedia)
+						toolResultContent, toolResultImages := convertClaudeToolResultContent(part.Get("content"), inlineToolMedia, omitImages, relayedMediaCount+len(relayedToolImages))
+						if part.Get("is_error").Type == ojson.True {
+							toolResultContent = translatorcommon.MarkToolError(toolResultContent)
+						}
 						_ = toolResultDoc.Set("content", toolResultContent)
 						if inlineToolMedia && len(toolResultImages) != 0 {
 							parts := toolResultImages
@@ -316,7 +328,8 @@ func convertClaudeRequestToOpenAI(modelName string, inputRawJSON []byte, stream,
 				if len(relayedToolImages) > 0 {
 					relayItems := make([][]byte, 0, len(relayedToolImages)+1)
 					noticeDoc := ojson.NewDocString(`{"type":"text","text":""}`)
-					_ = noticeDoc.Set("text", toolResultRelayNoticeText(relayedToolImages))
+					_ = noticeDoc.Set("text", toolResultRelayNoticeText(relayedToolImages)+" Starting at tool attachment "+strconv.Itoa(relayedMediaCount+1)+".")
+					relayedMediaCount += len(relayedToolImages)
 					relayItems = append(relayItems, noticeDoc.Bytes())
 					relayItems = append(relayItems, relayedToolImages...)
 
@@ -732,23 +745,11 @@ func convertClaudeFilePartToOpenAI(part ojson.Result) (string, bool) {
 	return fileContentDoc.String(), true
 }
 
-// toolResultImagePlaceholder keeps the OpenAI tool message non-empty when a Claude
-// tool_result carried nothing but images.
-const toolResultImagePlaceholder = "[Tool returned image content; the images follow in the next user message.]"
-
 // toolResultImageRelayNotice labels the user message that carries relayed tool images.
 const toolResultImageRelayNotice = "Images returned by the preceding tool call(s):"
 
-// toolResultDocumentPlaceholder keeps the OpenAI tool message non-empty when a Claude
-// tool_result carried nothing but documents.
-const toolResultDocumentPlaceholder = "[Tool returned document content; the documents follow in the next user message.]"
-
 // toolResultDocumentRelayNotice labels the user message that carries relayed tool documents.
 const toolResultDocumentRelayNotice = "Documents returned by the preceding tool call(s):"
-
-// toolResultMediaPlaceholder keeps the OpenAI tool message non-empty when a Claude
-// tool_result carried mixed image and document media.
-const toolResultMediaPlaceholder = "[Tool returned media content; the attachments follow in the next user message.]"
 
 // toolResultMediaRelayNotice labels the user message that carries mixed relayed tool media.
 const toolResultMediaRelayNotice = "Media returned by the preceding tool call(s):"
@@ -769,18 +770,6 @@ func classifyRelayedToolMedia(items [][]byte) (hasImage, hasFile bool) {
 	return hasImage, hasFile
 }
 
-func toolResultRelayPlaceholder(items [][]byte) string {
-	hasImage, hasFile := classifyRelayedToolMedia(items)
-	switch {
-	case hasFile && !hasImage:
-		return toolResultDocumentPlaceholder
-	case hasFile && hasImage:
-		return toolResultMediaPlaceholder
-	default:
-		return toolResultImagePlaceholder
-	}
-}
-
 func toolResultRelayNoticeText(items [][]byte) string {
 	hasImage, hasFile := classifyRelayedToolMedia(items)
 	switch {
@@ -793,7 +782,7 @@ func toolResultRelayNoticeText(items [][]byte) string {
 	}
 }
 
-func appendOpenAIToolResultDocument(item ojson.Result, parts *[]string, relayedMedia *[][]byte) {
+func appendOpenAIToolResultDocument(item ojson.Result, parts *[]string, addMedia func([]byte)) {
 	if docText, ok := translatorcommon.ClaudeDocumentTextBlock(item); ok {
 		*parts = append(*parts, docText)
 		return
@@ -808,19 +797,19 @@ func appendOpenAIToolResultDocument(item ojson.Result, parts *[]string, relayedM
 			}
 			return []byte(s), true
 		},
-		func(img []byte) { *relayedMedia = append(*relayedMedia, img) },
+		addMedia,
 		nil,
 	) {
 		return
 	}
 	if contentItem, ok := convertClaudeContentPart(item); ok {
-		*relayedMedia = append(*relayedMedia, []byte(contentItem))
+		addMedia([]byte(contentItem))
 		return
 	}
 	*parts = append(*parts, toolResultUnsupportedDocumentPlaceholder)
 }
 
-func convertClaudeToolResultContent(content ojson.Result, inlineToolMedia bool) (string, [][]byte) {
+func convertClaudeToolResultContent(content ojson.Result, inlineToolMedia, omitImages bool, mediaOffset int) (string, [][]byte) {
 	imagePart := func(item ojson.Result) (string, bool) {
 		part, ok := convertClaudeContentPart(item)
 		if desc := item.Get("description"); ok && inlineToolMedia && desc.Type == ojson.String {
@@ -838,9 +827,19 @@ func convertClaudeToolResultContent(content ojson.Result, inlineToolMedia bool) 
 		return content.String(), nil
 	}
 
+	var parts []string
+	var relayedMedia [][]byte
+	addMedia := func(media []byte) {
+		if omitImages && ojson.GetBytesNoCopy(media, "type").String() == "image_url" {
+			parts = append(parts, translatorcommon.ChatToolImageOmitted)
+			return
+		}
+		relayedMedia = append(relayedMedia, media)
+		if !inlineToolMedia {
+			parts = append(parts, "[Tool attachment "+strconv.Itoa(mediaOffset+len(relayedMedia))+"]")
+		}
+	}
 	if content.IsArray() {
-		var parts []string
-		var relayedMedia [][]byte
 		content.ForEach(func(_, item ojson.Result) bool {
 			switch {
 			case item.Type == ojson.String:
@@ -848,10 +847,10 @@ func convertClaudeToolResultContent(content ojson.Result, inlineToolMedia bool) 
 			case item.IsObject() && item.Get("type").String() == "text":
 				parts = append(parts, item.Get("text").String())
 			case item.IsObject() && item.Get("type").String() == "document":
-				appendOpenAIToolResultDocument(item, &parts, &relayedMedia)
+				appendOpenAIToolResultDocument(item, &parts, addMedia)
 			case item.IsObject() && item.Get("type").String() == "image":
 				if contentItem, ok := imagePart(item); ok {
-					relayedMedia = append(relayedMedia, []byte(contentItem))
+					addMedia([]byte(contentItem))
 				} else {
 					parts = append(parts, item.Raw)
 				}
@@ -864,13 +863,7 @@ func convertClaudeToolResultContent(content ojson.Result, inlineToolMedia bool) 
 		})
 
 		joined := strings.Join(parts, "\n\n")
-		if strings.TrimSpace(joined) == "" {
-			if len(relayedMedia) > 0 {
-				if inlineToolMedia {
-					return joined, relayedMedia
-				}
-				return toolResultRelayPlaceholder(relayedMedia), relayedMedia
-			}
+		if strings.TrimSpace(joined) == "" && len(relayedMedia) == 0 {
 			return content.Raw, nil
 		}
 		return joined, relayedMedia
@@ -879,22 +872,13 @@ func convertClaudeToolResultContent(content ojson.Result, inlineToolMedia bool) 
 	if content.IsObject() {
 		blockType := content.Get("type").String()
 		if blockType == "document" {
-			var parts []string
-			var relayedMedia [][]byte
-			appendOpenAIToolResultDocument(content, &parts, &relayedMedia)
-			joined := strings.Join(parts, "\n\n")
-			if !inlineToolMedia && strings.TrimSpace(joined) == "" && len(relayedMedia) > 0 {
-				return toolResultRelayPlaceholder(relayedMedia), relayedMedia
-			}
-			return joined, relayedMedia
+			appendOpenAIToolResultDocument(content, &parts, addMedia)
+			return strings.Join(parts, "\n\n"), relayedMedia
 		}
 		if blockType == "image" {
 			if contentItem, ok := imagePart(content); ok {
-				relayed := [][]byte{[]byte(contentItem)}
-				if inlineToolMedia {
-					return "", relayed
-				}
-				return toolResultRelayPlaceholder(relayed), relayed
+				addMedia([]byte(contentItem))
+				return strings.Join(parts, "\n\n"), relayedMedia
 			}
 		}
 		if text := content.Get("text"); text.Exists() && text.Type == ojson.String {

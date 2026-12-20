@@ -379,7 +379,8 @@ func TestConvertClaudeRequestToGemini_StructuredToolResult(t *testing.T) {
 						"tool_use_id": "json-call-1",
 						"content": [
 							{"type": "text", "text": "alpha"},
-							{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "aGVsbG8="}}
+							{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "aGVsbG8="}},
+							{"type": "text", "text": "omega"}
 						]
 					}
 				]
@@ -394,8 +395,8 @@ func TestConvertClaudeRequestToGemini_StructuredToolResult(t *testing.T) {
 		t.Fatalf("expected functionResponse part, contents=%s", ojson.GetBytesNoCopy(output, "contents").Raw)
 	}
 	// The text block must remain structured JSON, not a double-encoded string blob.
-	if got := fr.Get("response.result.text").String(); got != "alpha" {
-		t.Fatalf("expected structured result text 'alpha', got result=%s", fr.Get("response.result").Raw)
+	if fr.Get("response.result.0.text").String() != "alpha" || fr.Get("response.result.2.text").String() != "omega" || len(fr.Get("response.result").Array()) != 3 {
+		t.Fatalf("expected ordered alpha, image reference, omega; got %s", fr.Get("response.result").Raw)
 	}
 	parts := ojson.GetBytesNoCopy(output, "contents.1.parts").Array()
 	if len(parts) != 1 {
@@ -411,6 +412,9 @@ func TestConvertClaudeRequestToGemini_StructuredToolResult(t *testing.T) {
 	}
 	if got := img.Get("data").String(); got != "aGVsbG8=" {
 		t.Fatalf("expected image data 'aGVsbG8=', got '%s'", got)
+	}
+	if name := img.Get("displayName").String(); name == "" || fr.Get("response.result.1.$ref").String() != name || strings.Count(string(output), "aGVsbG8=") != 1 {
+		t.Fatalf("expected one referenced image in result position 1: %s", fr.Raw)
 	}
 }
 
@@ -452,8 +456,8 @@ func TestConvertClaudeRequestToGemini_ToolResultImagesNestedInFunctionResponsePa
 		if got := fr.Get("name").String(); got != "Read" {
 			t.Fatalf("functionResponse.name = %q, want Read", got)
 		}
-		if got := fr.Get("response.result").String(); got != "" {
-			t.Fatalf("functionResponse.response.result = %q, want empty string", got)
+		if got := fr.Get("response.result.0.$ref").String(); got == "" || got != fr.Get("parts.0.inlineData.displayName").String() {
+			t.Fatalf("image-only result lost its media reference: %s", fr.Raw)
 		}
 		img := fr.Get("parts.0.inlineData")
 		if !img.Exists() {
@@ -467,7 +471,7 @@ func TestConvertClaudeRequestToGemini_ToolResultImagesNestedInFunctionResponsePa
 		}
 	})
 
-	t.Run("multiple images and parallel aligned tool_results stay bound to their own functionResponse", func(t *testing.T) {
+	t.Run("multiple images and parallel tool results stay bound to their own functionResponse", func(t *testing.T) {
 		inputJSON := []byte(`{
 			"model": "gemini-3.8-flash-high",
 			"messages": [
@@ -536,7 +540,7 @@ func TestConvertClaudeRequestToGemini_ToolResultImagesNestedInFunctionResponsePa
 	})
 }
 
-func TestConvertClaudeRequestToGemini_AlignsPermutedParallelToolResultsWithMixedText(t *testing.T) {
+func TestConvertClaudeRequestToGemini_PreservesPermutedParallelToolResultsWithMixedText(t *testing.T) {
 	inputJSON := []byte(`{
 		"model":"gemini-3.7-flash-high",
 		"messages":[
@@ -547,7 +551,7 @@ func TestConvertClaudeRequestToGemini_AlignsPermutedParallelToolResultsWithMixed
 			]},
 			{"role":"user","content":[
 				{"type":"text","text":"Results arrived."},
-				{"type":"tool_result","tool_use_id":"call_3","content":"three"},
+				{"type":"tool_result","tool_use_id":"call_3","content":"three","is_error":true},
 				{"type":"tool_result","tool_use_id":"call_1","content":"one"},
 				{"type":"tool_result","tool_use_id":"call_2","content":"two"},
 				{"type":"text","text":"Continue."}
@@ -558,7 +562,7 @@ func TestConvertClaudeRequestToGemini_AlignsPermutedParallelToolResultsWithMixed
 	output, _ := ConvertClaudeRequestToGemini("gemini-3.7-flash-high", inputJSON, false)
 	callParts := ojson.GetBytesNoCopy(output, "contents.0.parts").Array()
 	responseParts := ojson.GetBytesNoCopy(output, "contents.1.parts").Array()
-	if len(callParts) != 3 || len(responseParts) != 5 {
+	if len(callParts) != 3 || len(responseParts) != 4 {
 		t.Fatalf("translated parts = %d calls and %d response-turn parts; output=%s", len(callParts), len(responseParts), output)
 	}
 	for index, wantID := range []string{"call_1", "call_2", "call_3"} {
@@ -569,11 +573,14 @@ func TestConvertClaudeRequestToGemini_AlignsPermutedParallelToolResultsWithMixed
 	if got := responseParts[0].Get("text").String(); got != "Results arrived." {
 		t.Fatalf("leading text = %q; output=%s", got, output)
 	}
-	if got := responseParts[1].Get("text").String(); got != "Continue." {
-		t.Fatalf("trailing text reordered before functionResponse = %q; output=%s", got, output)
+	if got := ojson.GetBytesNoCopy(output, "contents.2.parts.0.text").String(); got != "Continue." {
+		t.Fatalf("expected trailing text after function responses = %q; output=%s", got, output)
 	}
 	for index, wantID := range []string{"call_1", "call_2", "call_3"} {
-		responsePart := responseParts[index+2]
+		responsePart := responseParts[index+1]
+		if wantID == "call_3" && (responsePart.Get("functionResponse.response.error").String() != "three" || responsePart.Get("functionResponse.response.result").Exists()) {
+			t.Fatalf("failed result lost its error marker: %s", responsePart.Raw)
+		}
 		if gotID := responsePart.Get("functionResponse.id").String(); gotID != wantID {
 			t.Fatalf("functionResponse[%d].id = %q, want %q; output=%s", index, gotID, wantID, output)
 		}
@@ -617,7 +624,7 @@ func TestConvertClaudeRequestToGemini_StringToolResult(t *testing.T) {
 	}
 }
 
-func TestConvertClaudeRequestToGemini_ToolResultWithTrailingSystemReminderReordersParts(t *testing.T) {
+func TestConvertClaudeRequestToGemini_ToolResultWithTrailingSystemReminderPreservesParts(t *testing.T) {
 	inputJSON := []byte(`{
 		"model": "gemini-3.8-flash",
 		"messages": [
@@ -644,28 +651,20 @@ func TestConvertClaudeRequestToGemini_ToolResultWithTrailingSystemReminderReorde
 	output, _ := ConvertClaudeRequestToGemini("gemini-3.8-flash", inputJSON, false)
 
 	contents := ojson.GetBytesNoCopy(output, "contents").Array()
-	if len(contents) != 3 {
-		t.Fatalf("expected 3 contents turns, got %d: %s", len(contents), output)
+	if len(contents) != 4 {
+		t.Fatalf("expected 4 contents turns, got %d: %s", len(contents), output)
 	}
 
 	userParts := contents[2].Get("parts").Array()
-	if len(userParts) != 2 {
-		t.Fatalf("expected 2 parts in user response turn, got %d: %s", len(userParts), contents[2].Raw)
+	if len(userParts) != 1 {
+		t.Fatalf("expected 1 part in user response turn, got %d: %s", len(userParts), contents[2].Raw)
 	}
 
-	// Text part must precede functionResponse part to prevent Vertex AI 400
-	// ("Requests ending with a model turn are not supported").
-	if !userParts[0].Get("text").Exists() {
-		t.Fatalf("expected parts[0] to be text part, got: %s", userParts[0].Raw)
+	if got := userParts[0].Get("functionResponse.id").String(); got != "toolu_01_read" {
+		t.Fatalf("unexpected functionResponse.id in parts[0]: %q", got)
 	}
-	if gotText := userParts[0].Get("text").String(); gotText != "<system-reminder>\n<total_tokens>1234</total_tokens>\n</system-reminder>" {
-		t.Fatalf("unexpected text in parts[0]: %q", gotText)
-	}
-	if !userParts[1].Get("functionResponse").Exists() {
-		t.Fatalf("expected parts[1] to be functionResponse part, got: %s", userParts[1].Raw)
-	}
-	if gotID := userParts[1].Get("functionResponse.id").String(); gotID != "toolu_01_read" {
-		t.Fatalf("unexpected functionResponse.id in parts[1]: %q", gotID)
+	if got := contents[3].Get("parts.0.text").String(); got != "<system-reminder>\n<total_tokens>1234</total_tokens>\n</system-reminder>" {
+		t.Fatalf("unexpected text in parts[1]: %q", got)
 	}
 }
 
@@ -1151,12 +1150,11 @@ func TestConvertClaudeRequestToGemini_ToolResultDocumentNestedInFunctionResponse
 			if strings.Contains(fr.Get("response.result").Raw, "JVBERi0xLjQK") {
 				t.Fatalf("base64 PDF leaked into response.result: %s", fr.Get("response.result").Raw)
 			}
-			if tt.wantResult == "" {
-				if got := fr.Get("response.result").String(); got != "" {
-					t.Fatalf("response.result = %q, want empty", got)
-				}
-			} else if got := fr.Get("response.result.text").String(); got != tt.wantResult {
-				t.Fatalf("response.result.text = %q, want %q (raw=%s)", got, tt.wantResult, fr.Get("response.result").Raw)
+			if tt.wantResult != "" && fr.Get("response.result.0.text").String() != tt.wantResult {
+				t.Fatalf("first result block = %s, want %q", fr.Get("response.result").Raw, tt.wantResult)
+			}
+			if name := pdf.Get("displayName").String(); name == "" || !strings.Contains(fr.Get("response.result").Raw, name) {
+				t.Fatalf("PDF missing from ordered result: %s", fr.Raw)
 			}
 		})
 	}
@@ -1278,5 +1276,20 @@ func TestConvertClaudeRequestToGemini_AlignsSplitOutOfOrderParallelToolResults(t
 	}
 	if errPairing := internalsignature.ValidateGeminiFunctionCallPairing(output); errPairing != nil {
 		t.Fatalf("ValidateGeminiFunctionCallPairing failed: %v; output=%s", errPairing, output)
+	}
+}
+
+func TestConvertClaudeRequestToGemini_RejectsUnsupportedToolMediaDespiteText(t *testing.T) {
+	input := []byte(`{"messages":[
+		{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"read"}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":[
+			{"type":"text","text":"before"},
+			{"type":"image","source":{"type":"url","url":"https://example.invalid/image.png"}},
+			{"type":"text","text":"after"}
+		]}]}
+	]}`)
+	output, err := ConvertClaudeRequestToGemini("gemini-4-neon", input, false)
+	if err == nil || !strings.Contains(err.Error(), "unsupported tool_result image at position 1") || output != nil {
+		t.Fatalf("expected unsupported tool media error and no request, got %s, %v", output, err)
 	}
 }
