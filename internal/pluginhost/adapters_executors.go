@@ -813,6 +813,20 @@ func (a *executorAdapter) prepareExecutorCall(ctx context.Context, req coreexecu
 	}
 	originalTranslated := nativeReq.Payload
 	doc := ojson.NewDoc(nativeReq.Payload)
+	// AGY requires explicit stateless input. Both OpenAI translators omit these
+	// controls; preserve explicit requests for AGY to validate before execution.
+	if a.pluginID == "agy-stream" && inputFormat == sdktranslator.FormatInteractions &&
+		(inputRequested == sdktranslator.FormatOpenAIResponse || inputRequested == sdktranslator.FormatOpenAI) {
+		source := ojson.NewDoc(req.Payload)
+		if store := source.Get("store"); store.Exists() {
+			_ = doc.SetRaw("store", store.Raw)
+		} else {
+			_ = doc.Set("store", false)
+		}
+		if background := source.Get("background"); background.Exists() {
+			_ = doc.SetRaw("background", background.Raw)
+		}
+	}
 	if local {
 		setLocalExecutorBodyModel(doc, baseModel)
 		original := ojson.NewDoc(opts.OriginalRequest)

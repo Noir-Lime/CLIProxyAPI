@@ -58,6 +58,45 @@ func payloadRulesConfig(protocol, fromProtocol string, params map[string]any) *c
 	}}
 }
 
+// On 2026-12-20 gemini-helium rejected full-history /v1/responses requests
+// because the translated AGY payload omitted store. Chat uses the same adapter.
+func TestAGYOpenAIInteractionStorage(t *testing.T) {
+	formats := []sdktranslator.Format{sdktranslator.FormatInteractions}
+	for _, tc := range []struct {
+		name, plugin string
+		from         sdktranslator.Format
+		body         string
+		wantStore    string
+	}{
+		{"responses", "agy-stream", sdktranslator.FormatOpenAIResponse, `{"input":[{"role":"user","content":"hi"}]}`, "false"},
+		{"chat", "agy-stream", sdktranslator.FormatOpenAI, `{"messages":[{"role":"user","content":"hi"}]}`, "false"},
+		{"explicit", "agy-stream", sdktranslator.FormatOpenAIResponse, `{"input":"hi","store":true,"background":true}`, "true"},
+		{"native", "agy-stream", sdktranslator.FormatInteractions, `{"input":"hi"}`, ""},
+		{"other plugin", "other", sdktranslator.FormatOpenAIResponse, `{"input":"hi"}`, ""},
+		{"operator override", "agy-stream", sdktranslator.FormatOpenAIResponse, `{"input":"hi","store":false}`, "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := New()
+			if tc.name == "operator override" {
+				host.runtimeConfig = payloadRulesConfig("interactions", "openai-response", map[string]any{"store": true})
+				host.runtimeConfig.Payload.Override[0].Models[0].Name = "gemini-helium"
+			}
+			a := executorAdapter{host: host, pluginID: tc.plugin, inputFormats: formats, outputFormats: formats}
+			req := coreexecutor.Request{Model: "gemini-helium", Format: tc.from, Payload: []byte(tc.body)}
+			call, err := a.prepareExecutorCall(context.Background(), req, coreexecutor.Options{Stream: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := ojson.GetBytesNoCopy(call.req.Payload, "store").Raw; got != tc.wantStore {
+				t.Errorf("store = %q, want %q", got, tc.wantStore)
+			}
+			if tc.name == "explicit" && !ojson.GetBytesNoCopy(call.req.Payload, "background").Bool() {
+				t.Error("explicit background execution was lost")
+			}
+		})
+	}
+}
+
 func TestExecutorAdapterAppliesPayloadRulesAfterTranslation(t *testing.T) {
 	host := New()
 	host.runtimeConfig = payloadRulesConfig("openai", "", map[string]any{"max_tokens": 64})
