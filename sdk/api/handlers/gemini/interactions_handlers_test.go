@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	"github.com/klauspost/compress/zstd"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
@@ -213,24 +215,46 @@ func TestInteractionsAgentUsesNativeInteractionsEndpoint(t *testing.T) {
 		registry.GetGlobalRegistry().UnregisterClient(auth.ID)
 	})
 
-	rec := httptest.NewRecorder()
-	ctx, _ := gin.CreateTestContext(rec)
-	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1beta/interactions", strings.NewReader(`{"agent":"agents/test-agent","input":"hi"}`))
+	// Regression: a zstd-encoded Interactions request was rejected as invalid JSON.
+	plain := []byte(`{"agent":"agents/test-agent","input":"hi"}`)
+	encoder, errEncoder := zstd.NewWriter(nil)
+	if errEncoder != nil {
+		t.Fatalf("create zstd encoder: %v", errEncoder)
+	}
+	compressed := encoder.EncodeAll(plain, nil)
+	encoder.Close()
 	h := NewGeminiAPIHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager))
-
-	h.Interactions(ctx)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
-	}
-	if gotPath != "/v1beta/interactions" {
-		t.Fatalf("path = %q, want /v1beta/interactions", gotPath)
-	}
-	if got := ojson.GetBytesNoCopy(upstreamBody, "agent").String(); got != "agents/test-agent" {
-		t.Fatalf("upstream agent = %q, want agents/test-agent. Body: %s", got, string(upstreamBody))
-	}
-	if got := ojson.GetBytesNoCopy(rec.Body.Bytes(), "id").String(); got != "interaction_1" {
-		t.Fatalf("response id = %q, want interaction_1. Body: %s", got, rec.Body.String())
+	for _, tc := range []struct {
+		name, encoding string
+		body           []byte
+	}{
+		{name: "plain", body: plain},
+		{name: "zstd", encoding: "zstd", body: compressed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(rec)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1beta/interactions", bytes.NewReader(tc.body))
+			if tc.encoding != "" {
+				ctx.Request.Header.Set("Content-Encoding", tc.encoding)
+			}
+			h.Interactions(ctx)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d; body=%s", rec.Code, http.StatusOK, rec.Body.String())
+			}
+			if gotPath != "/v1beta/interactions" {
+				t.Fatalf("path = %q, want /v1beta/interactions", gotPath)
+			}
+			if !bytes.Equal(upstreamBody, plain) {
+				t.Fatalf("upstream body = %q, want %q", upstreamBody, plain)
+			}
+			if got := ctx.Request.Header.Get("Content-Encoding"); got != "" {
+				t.Fatalf("Content-Encoding after decoding = %q, want empty", got)
+			}
+			if got := ojson.GetBytesNoCopy(rec.Body.Bytes(), "id").String(); got != "interaction_1" {
+				t.Fatalf("response id = %q, want interaction_1. Body: %s", got, rec.Body.String())
+			}
+		})
 	}
 }
 

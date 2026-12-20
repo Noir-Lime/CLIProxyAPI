@@ -25,7 +25,8 @@ func convertClaudeRequestToInteractions(modelName string, inputRawJSON []byte, s
 	// any thinking handling, so it is never dropped or mapped to thought.
 	restoredRawJSON, _ := sigcompat.RestoreCodexCommentaryMarkers(inputRawJSON)
 	root := util.ParseGJSONBytesNoCopy(restoredRawJSON)
-	outDoc := ojson.NewDocString(`{"model":"","input":[]}`)
+	// Messages always supplies the full history, not a server-side interaction ID.
+	outDoc := ojson.NewDocString(`{"model":"","input":[],"store":false}`)
 	resolvedModel := firstNonEmpty(modelName, root.Get("model").String())
 	_ = outDoc.Set("model", resolvedModel)
 	if streamValue, ok := claudeRequestStreamValue(root, stream); ok {
