@@ -3168,6 +3168,11 @@ func injectClaudeCodeCurrentDateInternalDoc(doc *ojson.Doc, date string, isExpli
 	if doc == nil {
 		return false
 	}
+	// A continuation carries only new messages; its thread already holds the reminder. A second one would enter the
+	// stored conversation, which a later full replay then no longer matches, so the replay misses the prompt cache.
+	if doc.Get("thread.type").String() == "continue" {
+		return false
+	}
 	firstUserIdx := firstClaudeUserMessageIndexDoc(doc)
 	if firstUserIdx < 0 {
 		return false
