@@ -1821,7 +1821,11 @@ func openAIResponsesOutputItemToInteractionsStep(item ojson.Result, forAntigravi
 		}
 		return step, true
 	case "function_call":
-		return responsesFunctionCallToInteractions(item, forAntigravity), true
+		call, callID := responsesFunctionCallToInteractions(item, "function_call", nil, forAntigravity)
+		if callID != "" {
+			_ = call.Set("call_id", callID)
+		}
+		return call.Bytes(), true
 	case "reasoning":
 		var parts [][]byte
 		item.Get("summary").ForEach(func(_, summary ojson.Result) bool {
