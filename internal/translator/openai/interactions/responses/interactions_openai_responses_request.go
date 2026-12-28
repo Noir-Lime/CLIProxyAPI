@@ -553,26 +553,12 @@ func responsesInputItemToInteractions(item ojson.Result, functionNamesByCallID m
 			return nil
 		}
 		return stepDoc.Bytes()
-	case "function_call":
-		callID := firstNonEmpty(item.Get("call_id").String(), item.Get("id").String())
-		name := item.Get("name").String()
-		if ns := item.Get("namespace").String(); ns != "" && name != "" {
-			name = util.QualifyResponsesNamespaceToolName(ns, name)
+	case "function_call", "custom_tool_call":
+		call, callID := responsesFunctionCallToInteractions(item, itemType, functionNamesByCallID, forAntigravity)
+		if callID != "" {
+			_ = call.Set("id", callID)
 		}
-		if callID != "" && name != "" {
-			functionNamesByCallID[callID] = name
-		}
-		return responsesFunctionCallToInteractions(item, forAntigravity)
-	case "custom_tool_call":
-		callID := firstNonEmpty(item.Get("call_id").String(), item.Get("id").String())
-		name := item.Get("name").String()
-		if ns := item.Get("namespace").String(); ns != "" && name != "" {
-			name = util.QualifyResponsesNamespaceToolName(ns, name)
-		}
-		if callID != "" && name != "" {
-			functionNamesByCallID[callID] = name
-		}
-		return responsesCustomToolCallToInteractions(item, forAntigravity)
+		return call.Bytes()
 	case "function_call_output", "custom_tool_call_output":
 		return responsesFunctionOutputToInteractions(item, functionNamesByCallID, forAntigravity)
 	case "reasoning":
@@ -783,42 +769,28 @@ func responsesImagePartToInteractions(part ojson.Result) []byte {
 	return outDoc.Bytes()
 }
 
-func responsesFunctionCallToInteractions(item ojson.Result, forAntigravity bool) []byte {
+// Interactions identifies the call by id and references it from function_result.call_id.
+// Both use the Responses call_id, which can differ from the Responses item's id.
+func responsesFunctionCallToInteractions(item ojson.Result, itemType string, functionNamesByCallID map[string]string, forAntigravity bool) (*ojson.Doc, string) {
 	outDoc := ojson.NewDocString(`{"type":"function_call","name":"","arguments":{}}`)
+	callID := firstNonEmpty(item.Get("call_id").String(), item.Get("id").String())
 	name := item.Get("name").String()
 	if ns := item.Get("namespace").String(); ns != "" && name != "" {
 		name = util.QualifyResponsesNamespaceToolName(ns, name)
+	}
+	if functionNamesByCallID != nil && callID != "" && name != "" {
+		functionNamesByCallID[callID] = name
 	}
 	if forAntigravity {
 		name = translatorcommon.AntigravityToolNameToUpstream(name)
 	}
 	_ = outDoc.Set("name", name)
-	if callID := firstNonEmpty(item.Get("call_id").String(), item.Get("id").String()); callID != "" {
-		_ = outDoc.Set("call_id", callID)
-	}
-	setJSONValueDoc(outDoc, "arguments", item.Get("arguments"), `{}`)
-	return outDoc.Bytes()
-}
-
-func responsesCustomToolCallToInteractions(item ojson.Result, forAntigravity bool) []byte {
-	outDoc := ojson.NewDocString(`{"type":"function_call","name":"","arguments":{}}`)
-	name := item.Get("name").String()
-	if ns := item.Get("namespace").String(); ns != "" && name != "" {
-		name = util.QualifyResponsesNamespaceToolName(ns, name)
-	}
-	if forAntigravity {
-		name = translatorcommon.AntigravityToolNameToUpstream(name)
-	}
-	_ = outDoc.Set("name", name)
-	if callID := firstNonEmpty(item.Get("call_id").String(), item.Get("id").String()); callID != "" {
-		_ = outDoc.Set("call_id", callID)
-	}
-	if input := item.Get("input"); input.Exists() {
+	if input := item.Get("input"); itemType == "custom_tool_call" && input.Exists() {
 		_ = outDoc.Set("arguments.input", input.String())
 	} else {
 		setJSONValueDoc(outDoc, "arguments", item.Get("arguments"), `{}`)
 	}
-	return outDoc.Bytes()
+	return outDoc, callID
 }
 
 func responsesFunctionOutputToInteractions(item ojson.Result, functionNamesByCallID map[string]string, forAntigravity bool) []byte {

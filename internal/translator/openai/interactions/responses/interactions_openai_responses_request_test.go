@@ -16,7 +16,7 @@ func TestConvertOpenAIResponsesRequestToInteractions(t *testing.T) {
 		"instructions":"be brief",
 		"input":[
 			{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"},{"type":"input_image","image_url":"data:image/png;base64,aGVsbG8="}]},
-			{"type":"function_call","name":"lookup","call_id":"call_1","arguments":"{\"q\":\"x\"}"},
+			{"type":"function_call","id":"fc_1","name":"lookup","call_id":"call_1","arguments":"{\"q\":\"x\"}"},
 			{"type":"function_call_output","call_id":"call_1","output":{"ok":true}}
 		],
 		"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}],
@@ -38,8 +38,10 @@ func TestConvertOpenAIResponsesRequestToInteractions(t *testing.T) {
 	if got := ojson.GetBytesNoCopy(out, "input.0.content.1.mime_type").String(); got != "image/png" {
 		t.Fatalf("image mime_type = %q, want image/png. Output: %s", got, string(out))
 	}
-	if got := ojson.GetBytesNoCopy(out, "input.1.call_id").String(); got != "call_1" {
-		t.Fatalf("function call_id = %q, want call_1. Output: %s", got, string(out))
+	// AGY rejected the second /v1/responses request with HTTP 400 when the call had only call_id.
+	call := ojson.GetBytesNoCopy(out, "input.1")
+	if call.Get("id").String() != "call_1" || call.Get("call_id").Exists() || ojson.GetBytesNoCopy(out, "input.2.call_id").String() != "call_1" {
+		t.Fatalf("function call and result must link by the Responses call_id: %s", out)
 	}
 	if got := ojson.GetBytesNoCopy(out, "input.2.type").String(); got != "function_result" {
 		t.Fatalf("function result type = %q, want function_result. Output: %s", got, string(out))
@@ -571,6 +573,7 @@ func TestConvertOpenAIResponsesRequestToInteractions_HistoryNamespaceAndCustomTo
 			},
 			{
 				"type": "custom_tool_call",
+				"id": "ctc_2",
 				"call_id": "call_2",
 				"name": "exec",
 				"namespace": "functions",
@@ -590,8 +593,8 @@ func TestConvertOpenAIResponsesRequestToInteractions_HistoryNamespaceAndCustomTo
 	if got := ojson.GetBytesNoCopy(out, "input.0.name").String(); got != "multi_agent_v1__close_agent" {
 		t.Errorf("input.0.name = %q, want multi_agent_v1__close_agent", got)
 	}
-	if got := ojson.GetBytesNoCopy(out, "input.0.call_id").String(); got != "call_1" {
-		t.Errorf("input.0.call_id = %q, want call_1", got)
+	if got := ojson.GetBytesNoCopy(out, "input.0.id").String(); got != "call_1" {
+		t.Errorf("input.0.id = %q, want call_1", got)
 	}
 
 	// Step 1: function_result with qualified name
@@ -600,6 +603,10 @@ func TestConvertOpenAIResponsesRequestToInteractions_HistoryNamespaceAndCustomTo
 	}
 
 	// Step 2: custom_tool_call with qualified name and input in arguments
+	call := ojson.GetBytesNoCopy(out, "input.2")
+	if call.Get("id").String() != "call_2" || call.Get("call_id").Exists() || ojson.GetBytesNoCopy(out, "input.3.call_id").String() != "call_2" {
+		t.Fatalf("custom tool call and result must link by the Responses call_id: %s", out)
+	}
 	if got := ojson.GetBytesNoCopy(out, "input.2.name").String(); got != "functions__exec" {
 		t.Errorf("input.2.name = %q, want functions__exec", got)
 	}
