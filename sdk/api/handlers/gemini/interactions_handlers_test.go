@@ -363,13 +363,16 @@ func TestInteractionsVertexModelUsesNativeInteractionsEndpoint(t *testing.T) {
 	}
 }
 
-func TestForwardInteractionsStreamWrapsBareJSONAsSSEData(t *testing.T) {
+func TestForwardInteractionsStreamSeparatesCommentsFromData(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(rec)
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1beta/interactions", strings.NewReader(`{}`))
-	data := make(chan []byte, 1)
+	data := make(chan []byte, 3)
 	errs := make(chan *interfaces.ErrorMessage)
+	const delta = "event: step.delta\ndata: {\"event_type\":\"step.delta\"}\n\n"
+	data <- []byte(": keep-alive\n\n")
+	data <- []byte(": keep-alive\r\n" + delta)
 	data <- []byte(`{"type":"interaction.completed"}`)
 	close(data)
 	close(errs)
@@ -377,7 +380,7 @@ func TestForwardInteractionsStreamWrapsBareJSONAsSSEData(t *testing.T) {
 
 	h.forwardInteractionsStream(ctx, rec, func(error) {}, data, errs)
 
-	if got := rec.Body.String(); got != "data: {\"type\":\"interaction.completed\"}\n\n" {
+	if got := rec.Body.String(); got != "\n\n"+delta+"data: {\"type\":\"interaction.completed\"}\n\n" {
 		t.Fatalf("body = %q, want SSE data frame", got)
 	}
 }

@@ -267,6 +267,16 @@ func (h *GeminiAPIHandler) forwardInteractionsStream(c *gin.Context, flusher htt
 				return
 			}
 			trimmed := bytes.TrimSpace(chunk)
+			// An upstream SSE comment is not JSON. Keep any following event in the
+			// same chunk; send a standalone heartbeat like our own Gemini keep-alives.
+			for len(trimmed) > 0 && trimmed[0] == ':' {
+				_, chunk, _ = bytes.Cut(chunk, []byte("\n"))
+				trimmed = bytes.TrimSpace(chunk)
+			}
+			if len(trimmed) == 0 {
+				_, _ = c.Writer.Write(geminiSSEKeepAliveFrame)
+				return
+			}
 			if bytes.HasPrefix(trimmed, []byte("event:")) || bytes.HasPrefix(trimmed, []byte("data:")) {
 				_, _ = c.Writer.Write(chunk)
 			} else {
